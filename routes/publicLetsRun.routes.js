@@ -4,6 +4,8 @@ const router = express.Router();
 const asyncHandler = require("../utils/asyncHandler");
 const publicRateLimit = require("../middlewares/publicRateLimit.middleware");
 const runService = require("../services/runRegistration.service");
+const AppError = require("../utils/AppError");
+const { isFormOpen } = require("../utils/formSwitch");
 
 // Public (no login) - the "Let's Run" form at  <site>/lets-run
 // Name + mobile number only. Limit is per IP + mobile number, so many people
@@ -19,7 +21,9 @@ const submitLimiter = publicRateLimit({
 router.get(
   "/",
   asyncHandler(async (req, res) => {
-    res.json({ success: true, data: await runService.getLetsRunInfo() });
+    // `open` comes from the Run Report switch (Open / Close registration).
+    const [info, open] = await Promise.all([runService.getLetsRunInfo(), isFormOpen("letsRun")]);
+    res.json({ success: true, data: { ...info, open } });
   })
 );
 
@@ -27,6 +31,9 @@ router.post(
   "/",
   submitLimiter,
   asyncHandler(async (req, res) => {
+    if (!(await isFormOpen("letsRun"))) {
+      throw new AppError("Registration is now closed. See you at the next Lets Run event!", 410);
+    }
     const data = await runService.submitLetsRun(req.body);
     res.status(201).json({
       success: true,

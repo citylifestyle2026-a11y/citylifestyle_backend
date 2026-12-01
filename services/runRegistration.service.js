@@ -130,6 +130,12 @@ const serialize = (doc, event) => {
     linkError: item.linkError || "",
     qrSentAt: item.qrSentAt || null,
     qrError: item.qrError || "",
+    // Attendance reminder: "none" = reminder sent but no answer yet; the
+    // reminder-sent time tells "not sent" (null) apart from "no response".
+    rsvpStatus: item.rsvpStatus || "none",
+    rsvpRespondedAt: item.rsvpRespondedAt || null,
+    rsvpReminderSentAt: item.rsvpReminderSentAt || null,
+    rsvpReminderCount: item.rsvpReminderCount || 0,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
   };
@@ -387,7 +393,7 @@ const deliverQr = async (run, event, qrBuffer, { useLetsRunTemplate = false } = 
    ADMIN
    ========================================================= */
 
-const buildFilter = (scope, { search, status, distance } = {}) => {
+const buildFilter = (scope, { search, status, distance, rsvp } = {}) => {
   const filter = { ...scopeMatch(scope) };
 
   switch (status) {
@@ -410,6 +416,23 @@ const buildFilter = (scope, { search, status, distance } = {}) => {
   }
 
   if (DISTANCES.includes(Number(distance))) filter.distance = Number(distance);
+
+  // Attendance (Yes / No) filter: yes | no | none (reminder sent, no answer) | notSent
+  switch (rsvp) {
+    case "yes":
+    case "no":
+      filter.rsvpStatus = rsvp;
+      break;
+    case "none":
+      filter.rsvpReminderSentAt = { $ne: null };
+      filter.rsvpStatus = { $in: ["none", null] };
+      break;
+    case "notSent":
+      filter.rsvpReminderSentAt = null;
+      break;
+    default:
+      break;
+  }
 
   const term = String(search || "").trim();
   if (term) {
@@ -460,8 +483,24 @@ const getSummary = async (eventId) => {
     }
   });
 
+  // Attendance reminder numbers for the same run: how many got the reminder and
+  // what they answered (one count per row; the answer is a single value).
+  const rsvpRows = await RunRegistration.aggregate([
+    { $match: { ...scopeMatch(scope), rsvpReminderSentAt: { $ne: null } } },
+    { $group: { _id: { $ifNull: ["$rsvpStatus", "none"] }, count: { $sum: 1 } } },
+  ]);
+  const rsvp = { reminderSent: 0, yes: 0, no: 0, noResponse: 0 };
+  rsvpRows.forEach(({ _id, count }) => {
+    if (_id === "yes") rsvp.yes = count;
+    else if (_id === "no") rsvp.no = count;
+    else rsvp.noResponse += count;
+  });
+  rsvp.reminderSent = rsvp.yes + rsvp.no + rsvp.noResponse;
+  rsvp.notSent = Math.max(0, summary.registered - rsvp.reminderSent);
+
   return {
     ...summary,
+    rsvp,
     event: event ? { _id: event._id, title: event.title, edition: event.edition || "" } : null,
     editionKey: scope.editionKey,
   };
@@ -682,6 +721,13 @@ const resendRun = async (id) => {
   return { kind: "qr", ...result };
 };
 
+const rsvpLabel = (item) => {
+  if (!item.rsvpReminderSentAt) return "Reminder not sent";
+  if (item.rsvpStatus === "yes") return "Yes";
+  if (item.rsvpStatus === "no") return "No";
+  return "No response";
+};
+
 const STATE_LABEL = { notRegistered: "Not Registered", notScanned: "Registered, Not Scanned", scanned: "Scanned" };
 
 // Excel of the current tab / distance / search for the selected event.
@@ -709,6 +755,8 @@ const exportRuns = async (query, res) => {
     { header: "Status", key: "status", width: 24 },
     { header: "Registered On", key: "registeredAt", width: 22 },
     { header: "Scanned On", key: "scannedAt", width: 22 },
+    { header: "Attendance (Reminder)", key: "attendance", width: 22 },
+    { header: "Answered On", key: "answeredAt", width: 22 },
   ];
 
   const header = sheet.getRow(1);
@@ -732,6 +780,8 @@ const exportRuns = async (query, res) => {
       status: STATE_LABEL[stateOf(item)],
       registeredAt: stamp(item.registeredAt),
       scannedAt: stamp(item.scannedAt),
+      attendance: rsvpLabel(item),
+      answeredAt: stamp(item.rsvpRespondedAt),
     });
   });
   sheet.getColumn("mobile").numFmt = "@";
@@ -744,6 +794,161 @@ const exportRuns = async (query, res) => {
   res.setHeader("Content-Disposition", 'attachment; filename="Run_Registrations.xlsx"');
   await workbook.xlsx.write(res);
   res.end();
+};
+
+/* =========================================================
+   ATTENDANCE REMINDER (Yes / No)
+   =========================================================
+   Run Report -> tick people -> "Send Reminder". Each registered person gets the
+   approved WhatsApp template (CHATBOX_RUN_REMINDER_TEMPLATE_NAME) with two
+   "Visit website" buttons, Yes and No:
+     Yes -> <site>/rsvp/yes/<rsvpToken>      No -> <site>/rsvp/no/<rsvpToken>
+   The page (the same /rsvp page the Guest List reminder uses) saves the answer on
+   the run row via submitRunRsvp(); the Run Report shows it in the Attendance column.
+
+   Template body ({{1}} name, {{2}} date, {{3}} time - "Let's Run" is fixed text):
+     Hello {{1}}, You are registered for the following event:
+     Event: Let's Run / Date: {{2}} / Time: {{3}} ... Will you be attending? [Yes] [No]
+*/
+const RUN_RSVP_TOKEN = /^[a-f0-9]{32}$/;
+
+const getRunReminderConfig = () => {
+  const templateName = String(process.env.CHATBOX_RUN_REMINDER_TEMPLATE_NAME || "").trim();
+  if (!templateName) {
+    throw new AppError(
+      "Let's Run reminder template is not configured. Set CHATBOX_RUN_REMINDER_TEMPLATE_NAME (and CHATBOX_RUN_REMINDER_TEMPLATE_LANGUAGE) in the backend .env.",
+      500
+    );
+  }
+  return {
+    templateName,
+    languageCode: String(process.env.CHATBOX_RUN_REMINDER_TEMPLATE_LANGUAGE || "").trim() || "en",
+  };
+};
+
+// body: { ids: [...], includeResponded?: boolean }. Only people who registered
+// (they have a ticket). Someone who already answered is skipped unless
+// includeResponded is true. One person at a time: one failure never stops the rest.
+const sendRunReminders = async (ids, { includeResponded = false } = {}) => {
+  const { templateName, languageCode } = getRunReminderConfig();
+
+  if (!Array.isArray(ids) || ids.length === 0) throw new AppError("Select at least one entry.", 400);
+  if (ids.length > 500) throw new AppError("Too many entries selected at once (max 500).", 400);
+
+  const objectIds = [...new Set(ids.map((id) => String(id)))].map(toObjectId).filter(Boolean);
+  if (objectIds.length === 0) throw new AppError("Invalid selection.", 400);
+
+  const runs = await RunRegistration.find({ _id: { $in: objectIds } });
+  const byId = new Map(runs.map((run) => [String(run._id), run]));
+  const eventCache = new Map();
+
+  let sent = 0;
+  let skipped = 0;
+  let failed = 0;
+  let firstError = "";
+
+  for (const id of objectIds.map(String)) {
+    const run = byId.get(id);
+    if (!run) {
+      failed += 1;
+      continue;
+    }
+
+    if (run.status !== "registered") {
+      skipped += 1; // not registered = no ticket yet, nothing to confirm
+      continue;
+    }
+    if (!includeResponded && run.rsvpReminderSentAt && run.rsvpStatus && run.rsvpStatus !== "none") {
+      skipped += 1; // already answered
+      continue;
+    }
+
+    try {
+      const eventKey = String(run.eventId || "");
+      if (!eventCache.has(eventKey)) {
+        eventCache.set(eventKey, run.eventId ? await Event.findById(run.eventId).lean() : null);
+      }
+      const schedule = await getRunSchedule(eventCache.get(eventKey), run.editionKey);
+
+      // Same token on a re-send, so an OLD WhatsApp message keeps working.
+      const token = run.rsvpToken || crypto.randomBytes(16).toString("hex");
+
+      await whatsappService.sendTemplateMessage({
+        phone: run.mobileNumber,
+        templateName,
+        languageCode,
+        bodyParams: [
+          cleanName(run.name) || "Runner",
+          formatEventDate(schedule.startDateTime),
+          formatEventTime(schedule.startDateTime),
+        ],
+        buttonParams: [
+          { index: 0, param: token }, // Yes
+          { index: 1, param: token }, // No
+        ],
+      });
+
+      await RunRegistration.updateOne(
+        { _id: run._id },
+        { $set: { rsvpToken: token, rsvpReminderSentAt: new Date() }, $inc: { rsvpReminderCount: 1 } }
+      );
+      sent += 1;
+    } catch (error) {
+      console.error(`[run-registration] reminder failed for ${run.mobileNumber}:`, error.message);
+      if (!firstError) firstError = error.message;
+      failed += 1;
+    }
+  }
+
+  return { sent, skipped, failed, firstError };
+};
+
+// The run's details for the public Yes / No page (null = not a run token, so
+// the Guest List reminder code carries on with its own lookup).
+const getRunRsvpByToken = async (token) => {
+  const clean = String(token || "").trim();
+  if (!RUN_RSVP_TOKEN.test(clean)) return null;
+
+  const run = await RunRegistration.findOne({ rsvpToken: clean }).lean();
+  if (!run) return null;
+
+  const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
+  const schedule = await getRunSchedule(event, run.editionKey);
+
+  // Answers are accepted until the run ends (its own end time, otherwise the end of that day in India).
+  const endOfDay = istDayRange(schedule.startDateTime)?.$lte;
+  const end = schedule.endDateTime || endOfDay || schedule.startDateTime;
+
+  return {
+    guestName: cleanName(run.name),
+    status: run.rsvpStatus || "none",
+    respondedAt: run.rsvpRespondedAt || null,
+    event: {
+      title: LETS_RUN_NAME,
+      edition: "",
+      date: formatEventDate(schedule.startDateTime),
+      time: formatEventTime(schedule.startDateTime),
+      venue: schedule.venueName || schedule.address || "",
+      address: schedule.venueName ? schedule.address || "" : "",
+      mapLink: schedule.mapLink || "",
+      isOver: new Date(end).getTime() < Date.now(),
+      teamName: "City Lifestyle",
+    },
+  };
+};
+
+// Saves Yes / No on the run row. Calling again with the other value CHANGES the answer.
+const saveRunRsvp = async (token, answer, info) => {
+  const run = await RunRegistration.findOneAndUpdate(
+    { rsvpToken: String(token || "").trim() },
+    { $set: { rsvpStatus: answer, rsvpRespondedAt: new Date() } },
+    { new: true }
+  )
+    .select("rsvpStatus")
+    .lean();
+
+  if (!run) throw new AppError("This link is not valid.", 404);
+  return { ...info, status: run.rsvpStatus, respondedAt: new Date() };
 };
 
 /* =========================================================
@@ -1322,12 +1527,16 @@ module.exports = {
   deleteRuns,
   resendRun,
   resendRuns,
+  sendRunReminders,
   exportRuns,
   // public
   getPublicRun,
   submitPublicRun,
   getLetsRunInfo,
   submitLetsRun,
+  // attendance reminder (public Yes / No page, see rsvp.service.js)
+  getRunRsvpByToken,
+  saveRunRsvp,
   // pass page + scanner
   getRunInvitation,
   isRunQr,

@@ -240,6 +240,12 @@ const getRsvpByToken = async (token) => {
     .select("fullName rsvpStatus rsvpEventId rsvpRespondedAt approvalStatus")
     .lean();
 
+  if (!contact) {
+    // Not a Guest List reminder: it may be a Let's Run reminder (Run Report).
+    const runInfo = await require("./runRegistration.service").getRunRsvpByToken(cleanToken);
+    if (runInfo) return runInfo;
+  }
+
   if (!contact || !contact.rsvpEventId) {
     throw new AppError("This link is not valid.", 404);
   }
@@ -287,6 +293,11 @@ const submitRsvp = async (token, response) => {
 
   if (info.event.isOver) {
     throw new AppError("This event has already taken place.", 410);
+  }
+
+  // Let's Run reminder (Run Report): the answer is saved on the run row.
+  if (info.event.teamName) {
+    return require("./runRegistration.service").saveRunRsvp(token, answer, info);
   }
 
   const contact = await Contact.findOneAndUpdate(

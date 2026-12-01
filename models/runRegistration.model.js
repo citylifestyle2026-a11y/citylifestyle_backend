@@ -60,6 +60,15 @@ const runRegistrationSchema = new mongoose.Schema(
 
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", default: null },
 
+    // ATTENDANCE REMINDER ("Will you be attending?" Yes / No WhatsApp message).
+    // rsvpToken is the private part of the Yes / No buttons (/rsvp/yes/<token>,
+    // /rsvp/no/<token>); none = reminder sent, no answer yet.
+    rsvpToken: { type: String, default: undefined, index: true, sparse: true },
+    rsvpStatus: { type: String, enum: ["none", "yes", "no"], default: "none" },
+    rsvpRespondedAt: { type: Date, default: null },
+    rsvpReminderSentAt: { type: Date, default: null },
+    rsvpReminderCount: { type: Number, default: 0 },
+
     // admin   = added by an admin (WhatsApp link flow, /run/<token>)
     // lets-run = filled the public form at /lets-run (name + mobile -> ticket)
     source: { type: String, enum: ["admin", "lets-run"], default: "admin" },

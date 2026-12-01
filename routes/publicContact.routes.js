@@ -5,6 +5,7 @@ const upload = require("../middlewares/upload.middleware");
 const publicRateLimit = require("../middlewares/publicRateLimit.middleware");
 const CompanyCategory = require("../models/companycategory.model");
 const AppError = require("../utils/AppError");
+const { isFormOpen } = require("../utils/formSwitch");
 const contactService = require("../services/contact.service");
 const formLinkService = require("../services/formLink.service");
 const contactDuplicateService = require("../services/contactDuplicate.service");
@@ -92,11 +93,30 @@ const linkLimit = publicRateLimit({
 const rateLimit = (req, res, next) =>
   (req.query.link ? linkLimit : normalLimit)(req, res, next);
 
-// The plain public form (no ?link=<token>) is OPEN by default.
-// To close it again (only "Share Form Link" submissions accepted), set
-// PUBLIC_FORM_OPEN=false in .env.
-const plainFormOpen = () =>
-  String(process.env.PUBLIC_FORM_OPEN || "").trim().toLowerCase() !== "false";
+// The plain public form (no ?link=<token>) is opened / closed from the admin
+// panel (Form Links page -> "Public form /form" switch). A "Share Form Link"
+// (?link=<token>) has its own status and is not affected by this switch.
+const requireLinkWhileClosed = async (req, res, next) => {
+  try {
+    if (req.query.link || (await isFormOpen("contact"))) return next();
+    return res.status(410).json({
+      success: false,
+      message:
+        "Registrations are full for this event. Thank you for your interest in Parv - we will meet you at the next event!",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// Tells the public page whether to show the form or the "closed" card.
+router.get("/status", async (req, res, next) => {
+  try {
+    return res.status(200).json({ success: true, data: { open: await isFormOpen("contact") } });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 // Company Category is compulsory on the public form and must be one of the
 // two allowed categories (never trusts what the browser sent).
@@ -115,15 +135,6 @@ const requirePublicCategory = async (req, res, next) => {
   } catch (error) {
     return next(error);
   }
-};
-
-const requireLinkWhileClosed = (req, res, next) => {
-  if (req.query.link || plainFormOpen()) return next();
-  return res.status(410).json({
-    success: false,
-    message:
-      "Registrations are full for this event. Thank you for your interest in Parv - we will meet you at the next event!",
-  });
 };
 
 router.post(

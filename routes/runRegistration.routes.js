@@ -105,6 +105,22 @@ router.post(
   })
 );
 
+// Run Report checkboxes -> "Will you be attending?" Yes / No reminder on WhatsApp
+// to all ticked (registered) people: { ids: [...], includeResponded?: boolean }
+router.post(
+  "/bulk-reminder",
+  adminOnly,
+  asyncHandler(async (req, res) => {
+    const { sent, skipped, failed, firstError } = await runService.sendRunReminders(req.body?.ids, {
+      includeResponded: req.body?.includeResponded === true,
+    });
+    const parts = [`Reminder sent to ${sent} ${sent === 1 ? "person" : "people"}`];
+    if (skipped) parts.push(`${skipped} skipped (already answered / not registered)`);
+    if (failed) parts.push(`${failed} failed${firstError ? ` (${firstError})` : ""}`);
+    res.json({ success: failed === 0 || sent > 0, message: `${parts.join(", ")}.`, data: { sent, skipped, failed } });
+  })
+);
+
 // Run Report checkboxes -> delete all ticked rows: { ids: [...] }
 router.post(
   "/bulk-delete",
