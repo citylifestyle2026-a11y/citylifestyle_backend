@@ -4,6 +4,7 @@ const router = express.Router();
 const upload = require("../middlewares/upload.middleware");
 const publicRateLimit = require("../middlewares/publicRateLimit.middleware");
 const CompanyCategory = require("../models/companycategory.model");
+const AppError = require("../utils/AppError");
 const contactService = require("../services/contact.service");
 const formLinkService = require("../services/formLink.service");
 const contactDuplicateService = require("../services/contactDuplicate.service");
@@ -24,15 +25,28 @@ const contactUpload = upload.publicPhotoUpload.fields([
   { name: "spouseProfileImage", maxCount: 1 },
 ]);
 
-// Category dropdown for the public form (id + name only).
+// The public form (/form) only offers these two Company Categories, and one
+// of them is compulsory. Any other category is refused.
+const PUBLIC_CATEGORY_NAMES = [
+  /^\s*gen[\s-]*z\s+influencers?\s*$/i,
+  /^\s*influencers?\s*(&|and)\s*content\s*creators?\s*$/i,
+];
+
+const findPublicCategories = async () => {
+  const categories = await CompanyCategory.find({ isDeleted: { $ne: true } })
+    .select("name")
+    .lean();
+  return PUBLIC_CATEGORY_NAMES.map((re) =>
+    categories.find((c) => re.test(c.name || ""))
+  ).filter(Boolean);
+};
+
+// Category dropdown for the public form (id + name only) - the two allowed categories.
 router.get("/categories", async (req, res, next) => {
   try {
-    const categories = await CompanyCategory.find({ isDeleted: { $ne: true } })
-      .select("name")
-      .sort({ name: 1 })
-      .lean();
+    const allowed = await findPublicCategories();
 
-    return res.status(200).json({ success: true, data: categories });
+    return res.status(200).json({ success: true, data: allowed });
   } catch (error) {
     next(error);
   }
@@ -78,10 +92,30 @@ const linkLimit = publicRateLimit({
 const rateLimit = (req, res, next) =>
   (req.query.link ? linkLimit : normalLimit)(req, res, next);
 
-// The plain public form (no ?link=<token>) is CLOSED. Only "Share Form Link"
-// submissions are accepted. To open it again, set PUBLIC_FORM_OPEN=true in .env.
+// The plain public form (no ?link=<token>) is OPEN by default.
+// To close it again (only "Share Form Link" submissions accepted), set
+// PUBLIC_FORM_OPEN=false in .env.
 const plainFormOpen = () =>
-  String(process.env.PUBLIC_FORM_OPEN || "").trim().toLowerCase() === "true";
+  String(process.env.PUBLIC_FORM_OPEN || "").trim().toLowerCase() !== "false";
+
+// Company Category is compulsory on the public form and must be one of the
+// two allowed categories (never trusts what the browser sent).
+const requirePublicCategory = async (req, res, next) => {
+  try {
+    const sent = String(req.body.companyCategory || "").trim();
+    if (!sent) throw new AppError("Company Category is required.", 400);
+
+    const allowed = await findPublicCategories();
+    if (!allowed.some((c) => String(c._id) === sent)) {
+      throw new AppError("Please choose a valid Company Category.", 400);
+    }
+
+    delete req.body.professionCategory; // spouse category: not used on this form
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
 
 const requireLinkWhileClosed = (req, res, next) => {
   if (req.query.link || plainFormOpen()) return next();
@@ -105,6 +139,7 @@ router.post(
     if (req.body && req.body.entryType !== "Manual") delete req.body.persons;
     next();
   },
+  requirePublicCategory,
   formLinkService.attachLink, // ?link=<token>: forces the link's name as Reference
   createContactValidation,
   validate,
