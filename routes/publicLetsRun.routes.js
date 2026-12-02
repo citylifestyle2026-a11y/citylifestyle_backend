@@ -1,6 +1,5 @@
 const express = require("express");
 const router = express.Router();
-
 const asyncHandler = require("../utils/asyncHandler");
 const publicRateLimit = require("../middlewares/publicRateLimit.middleware");
 const runService = require("../services/runRegistration.service");

@@ -93,4 +93,18 @@ const getRunSchedule = async (event, editionKey = "") => {
   };
 };
 
-module.exports = { LETS_RUN_NAME, getRunSettings, getRunSchedule, editionKeyOf, istDay, istDayRange };
+// Edition name of a run (e.g. "9.0", "10.0"), set in .env as  date:name  pairs:
+//   LETS_RUN_EDITIONS=2026-11-29:9.0,2026-12-06:10.0
+// Used only for labels (Run Report select). Unknown date -> "".
+const getEditionName = (value) => {
+  const day = istDay(value);
+  if (!day) return "";
+  const pairs = String(process.env.LETS_RUN_EDITIONS || "").split(",");
+  for (const pair of pairs) {
+    const [d, ...rest] = pair.split(":");
+    if (String(d || "").trim() === day) return rest.join(":").trim();
+  }
+  return "";
+};
+
+module.exports = { LETS_RUN_NAME, getRunSettings, getRunSchedule, editionKeyOf, istDay, istDayRange, getEditionName };

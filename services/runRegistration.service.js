@@ -26,7 +26,7 @@ const deleteLocalFile = require("../utils/deleteLocalFile");
 const { normalizeMobileNumber, MOBILE_ERROR_MESSAGE } = require("../utils/normalizeMobileNumber");
 const { getDefaultRunEvent } = require("../utils/defaultEvent");
 const { onlyRunEvent } = require("../utils/runEvent");
-const { LETS_RUN_NAME, getRunSchedule, getRunSettings, editionKeyOf, istDay, istDayRange } = require("../utils/letsRunConfig");
+const { LETS_RUN_NAME, getRunSchedule, getRunSettings, editionKeyOf, istDay, istDayRange, getEditionName } = require("../utils/letsRunConfig");
 const whatsappService = require("./whatsapp.service");
 const {
   formatEventDate,
@@ -234,13 +234,27 @@ const listRunEvents = async () => {
       byDay.set(istDay(settings.startDateTime), editionKeyOf(settings.startDateTime));
       return [...byDay.values()]
         .sort((a, b) => new Date(b) - new Date(a))
-        .map((key) => ({
-          value: `ed:${key}`,
-          kind: "edition",
-          title: LETS_RUN_NAME,
-          date: key,
-          expired: new Date(key).getTime() + 24 * 60 * 60 * 1000 < now,
-        }));
+        .map((key) => {
+          // "Let's Run 10.0 - 06 Dec 2026" so the admin can tell the runs apart.
+          const edition = getEditionName(key);
+          const title = edition ? `${LETS_RUN_NAME} ${edition}` : LETS_RUN_NAME;
+          const dateText = new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Kolkata",
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+          }).format(new Date(key));
+          const expired = new Date(key).getTime() + 24 * 60 * 60 * 1000 < now;
+          return {
+            value: `ed:${key}`,
+            kind: "edition",
+            title,
+            edition,
+            label: `${title} - ${dateText}${expired ? " (Expired)" : ""}`,
+            date: key,
+            expired,
+          };
+        });
     })(),
   ];
   const defaultValue = current.event ? String(current.event._id) : `ed:${current.editionKey}`;
