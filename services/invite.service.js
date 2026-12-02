@@ -287,7 +287,7 @@ const sendOne = async (guest, template) => {
       phone: guest.mobileNumber,
       templateName: template.name,
       languageCode: template.language,
-      imageUrl: saved.url,
+      imageUrl: saved.url.replace("/uploads/", "/api/uploads/"),
       bodyParams: buildBodyParams(guest),
     });
   } catch (err) {
