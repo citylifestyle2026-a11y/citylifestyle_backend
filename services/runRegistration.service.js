@@ -1214,6 +1214,7 @@ const getLetsRunInfo = async () => {
     date: formatEventDate(sched.startDateTime),
     time: formatEventTime(sched.startDateTime),
     venueName: sched.venueName || "",
+    address: sched.address || "",
   };
 };
 
