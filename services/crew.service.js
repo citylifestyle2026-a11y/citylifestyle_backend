@@ -3,6 +3,7 @@ const { Readable } = require("stream");
 const ExcelJS = require("exceljs");
 const Crew = require("../models/crew.model");
 const CrewCategory = require("../models/crewcategory.model");
+const Event = require("../models/event.model");
 const AppError = require("../utils/AppError");
 const {
   normalizeMobileNumber,
@@ -273,7 +274,9 @@ const EXPORT_COLUMNS = [
   ["Area", "area", 18],
   ["Address", "address", 34],
   ["Remark", "remark", 30],
-  ["Pass Sent", "passSent", 12],
+  ["Status", "status", 12],
+  ["Event", "event", 30],
+  ["Pass Sent", "passSent", 22],
 ];
 
 const exportCrewXlsx = async (query = {}) => {
@@ -287,8 +290,19 @@ const exportCrewXlsx = async (query = {}) => {
   const crew = await Crew.find(filter)
     .collation(CASE_INSENSITIVE)
     .populate(POPULATE)
+    .populate({ path: "passEventId", select: "title" })
     .sort({ fullName: 1, _id: 1 })
     .lean();
+
+  // The report follows the event picked on the Crew page: the Event column and
+  // "Pass Sent" say what happened for THAT event.
+  const pickedId = mongoose.Types.ObjectId.isValid(String(query.eventId || "")) ? String(query.eventId) : "";
+  const pickedEvent = pickedId ? await Event.findById(pickedId).select("title").lean() : null;
+  const passInfo = (c) => {
+    if (!c.passSentAt) return c.passCancelledAt ? "Cancelled" : "No";
+    const forId = String(c.passEventId?._id || c.passEventId || "");
+    return !pickedId || forId === pickedId ? "Yes" : "Other event";
+  };
 
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Crew", { views: [{ state: "frozen", ySplit: 1 }] });
@@ -305,7 +319,9 @@ const exportCrewXlsx = async (query = {}) => {
       area: c.area,
       address: c.address,
       remark: c.remark,
-      passSent: c.passSentAt ? "Yes" : "No",
+      status: String(c.approvalStatus || "approved").replace(/^./, (ch) => ch.toUpperCase()),
+      event: pickedEvent ? pickedEvent.title : c.passEventId?.title || "",
+      passSent: passInfo(c),
     })
   );
 
