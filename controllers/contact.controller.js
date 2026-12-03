@@ -344,6 +344,19 @@ const sendReminder = async (req, res, next) => {
   }
 };
 
+// ================= SEND INVITATION CARD (WhatsApp template) =================
+const sendInvitationCard = async (req, res, next) => {
+  try {
+    const result = await require("../services/guestInvitationCard.service").sendInvitationCardsToContacts(
+      req.body || {}
+    );
+
+    return res.status(result.success ? 200 : 400).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
 // ================= DELETE BOOKING (PASS) =================
 const deleteBooking = async (req, res, next) => {
   try {
@@ -432,6 +445,7 @@ module.exports = {
   sendPass,
   resendPass,
   sendReminder,
+  sendInvitationCard,
   deleteBooking,
   getContactPass,
   updateContactPass,

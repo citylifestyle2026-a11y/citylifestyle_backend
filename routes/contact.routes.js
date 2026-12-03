@@ -128,6 +128,14 @@ router.post(
   contactController.sendReminder
 );
 
+// Send the invitation card (WhatsApp template "invition_card_template", the
+// card with the guest's name on it) to the selected guests. Body: { ids: [...] }.
+router.post(
+  "/send-invitation-card",
+  protect,
+  contactController.sendInvitationCard
+);
+
 // Cancel the pass of approved guest(s): QR stops working, the guest moves
 // to Rejected and gets a "your pass has been cancelled" WhatsApp message.
 // Body: { ids: [...] }.
