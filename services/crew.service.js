@@ -42,8 +42,24 @@ const normalizeNumberOrThrow = (value) => {
   return number;
 };
 
-const assertNumberFree = async (number, excludeId = null) => {
+// Crew of one event: added to it, or (older crew with no event of their own)
+// the pass was for it, or they were never attached to any event yet.
+const eventScope = (eventId) => ({
+  $or: [
+    { eventId },
+    { eventId: null, passEventId: eventId },
+    { eventId: null, passEventId: null },
+  ],
+});
+
+const toEventIdOrNull = (value) =>
+  mongoose.Types.ObjectId.isValid(String(value || ""))
+    ? new mongoose.Types.ObjectId(String(value))
+    : null;
+
+const assertNumberFree = async (number, excludeId = null, eventId = null) => {
   const filter = { whatsappNumber: number, isDeleted: { $ne: true } };
+  if (eventId) filter.$and = [eventScope(eventId)];
   if (excludeId) filter._id = { $ne: excludeId };
   if (await Crew.exists(filter)) {
     throw new AppError("A crew member with this WhatsApp number already exists", 400);
@@ -60,6 +76,28 @@ const resolveCategory = async (value) => {
 };
 
 // ================= FILTERS (shared by list + export) =================
+// One-time housekeeping, safe to run on every start:
+//  1. the old "one live crew member per WhatsApp number" index is replaced by
+//     "per number AND event" (the same person can crew two events),
+//  2. older crew that already have a pass get that pass's event as their event.
+const prepareCrewEvents = async () => {
+  try {
+    const indexes = await Crew.collection.indexes().catch(() => []);
+    if (indexes.some((i) => i.name === "whatsappNumber_1")) {
+      await Crew.collection.dropIndex("whatsappNumber_1");
+    }
+    await Crew.updateMany({ eventId: null, passEventId: { $ne: null } }, [
+      { $set: { eventId: "$passEventId" } },
+    ]);
+    await Crew.createIndexes();
+  } catch (error) {
+    console.error("[Crew] Could not prepare event columns/indexes:", error?.message || error);
+  }
+};
+
+if (mongoose.connection.readyState === 1) prepareCrewEvents();
+else mongoose.connection.once("open", prepareCrewEvents);
+
 const buildCrewQuery = (query = {}) => {
   const filter = { isDeleted: { $ne: true } };
   const search = text(query.search);
@@ -110,13 +148,17 @@ const buildCrewQuery = (query = {}) => {
     filter.passCancelledAt = { $ne: null };
   }
 
+  // The list belongs to the event picked in the header dropdown.
+  if (eventId) filter.$and = [...(filter.$and || []), eventScope(eventId)];
+
   return filter;
 };
 
 // ================= CREATE =================
 const createCrew = async (data, adminId) => {
   const whatsappNumber = normalizeNumberOrThrow(data.whatsappNumber);
-  await assertNumberFree(whatsappNumber);
+  const eventId = toEventIdOrNull(data.eventId);
+  await assertNumberFree(whatsappNumber, null, eventId);
 
   // Crew Category is compulsory.
   const category = await resolveCategory(data.crewCategory);
@@ -125,6 +167,7 @@ const createCrew = async (data, adminId) => {
   const crew = await Crew.create({
     fullName: text(data.fullName),
     whatsappNumber,
+    eventId,
     email: text(data.email),
     crewCategory: category,
     designation: text(data.designation),
@@ -213,7 +256,7 @@ const updateCrew = async (id, data) => {
   if (data.whatsappNumber !== undefined) {
     const number = normalizeNumberOrThrow(data.whatsappNumber);
     if (number !== crew.whatsappNumber) {
-      await assertNumberFree(number, crew._id);
+      await assertNumberFree(number, crew._id, crew.eventId || crew.passEventId || null);
       crew.whatsappNumber = number;
     }
   }
@@ -423,13 +466,18 @@ const parseCrewFile = async (buffer, fileName) => {
 
 // POST /crew/import  (?dryRun=true only checks the file)
 // A Category name that does not exist yet is created automatically.
-const importCrew = async (buffer, fileName, adminId, { dryRun = false } = {}) => {
+const importCrew = async (buffer, fileName, adminId, { dryRun = false, eventId: rawEventId = null } = {}) => {
+  const eventId = toEventIdOrNull(rawEventId);
   const rows = await parseCrewFile(buffer, fileName);
 
   const categories = await CrewCategory.find({ isDeleted: { $ne: true } }).lean();
   const categoryByName = new Map(categories.map((c) => [c.name.toLowerCase(), c._id]));
 
-  const existing = await Crew.find({ isDeleted: { $ne: true } }, { whatsappNumber: 1 }).lean();
+  // Only crew of the same event count as "already exists".
+  const existing = await Crew.find(
+    { isDeleted: { $ne: true }, ...(eventId ? { $and: [eventScope(eventId)] } : {}) },
+    { whatsappNumber: 1 }
+  ).lean();
   const seen = new Set(existing.map((c) => c.whatsappNumber));
 
   const problems = [];
@@ -504,6 +552,7 @@ const importCrew = async (buffer, fileName, adminId, { dryRun = false } = {}) =>
   const docs = toInsert.map(({ categoryName, ...rest }) => ({
     ...rest,
     crewCategory: categoryName ? categoryByName.get(categoryName.toLowerCase()) || null : null,
+    eventId,
     approvalStatus: "pending", // imported crew also start as Pending
     createdBy: adminId,
   }));
@@ -593,6 +642,9 @@ const sendPassToCrew = async ({ ids, eventId, ticketTypeId, quantities }, adminI
 
       // Crew passes are marked so they never reach Event History.
       await Booking.updateOne({ _id: booking._id }, { $set: { isCrew: true } });
+
+      // Crew not attached to an event yet now belong to the one they got a pass for.
+      await Crew.updateOne({ _id: member._id, eventId: null }, { $set: { eventId: event._id } });
 
       await Crew.updateOne(
         { _id: member._id },

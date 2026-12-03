@@ -68,6 +68,7 @@ const importCrew = wrap(async (req, res) => {
   }
   const result = await crewService.importCrew(req.file.buffer, req.file.originalname, req.user.id, {
     dryRun: req.query.dryRun === "true",
+    eventId: req.query.eventId,
   });
   res.status(200).json(result);
 });

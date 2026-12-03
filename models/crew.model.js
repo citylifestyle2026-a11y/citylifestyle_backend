@@ -10,6 +10,11 @@ const crewSchema = new mongoose.Schema(
   {
     fullName: { type: String, required: true, trim: true },
 
+    // The event this crew member belongs to (the event picked in the header
+    // dropdown when they were added / imported). Older crew have none: they
+    // follow the event of their pass (see buildCrewQuery in crew.service.js).
+    eventId: { type: mongoose.Schema.Types.ObjectId, ref: "Event", default: null },
+
     // Stored in the one canonical form "91XXXXXXXXXX" (see
     // utils/normalizeMobileNumber.js).
     whatsappNumber: { type: String, required: true, trim: true },
@@ -61,11 +66,13 @@ const crewSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// One live crew member per WhatsApp number.
+// One live crew member per WhatsApp number PER EVENT (the same person can be
+// in the crew of two different events).
 crewSchema.index(
-  { whatsappNumber: 1 },
+  { whatsappNumber: 1, eventId: 1 },
   { unique: true, partialFilterExpression: { isDeleted: false } }
 );
+crewSchema.index({ eventId: 1, isDeleted: 1 });
 crewSchema.index({ isDeleted: 1, crewCategory: 1 });
 
 module.exports = mongoose.model("Crew", crewSchema);
