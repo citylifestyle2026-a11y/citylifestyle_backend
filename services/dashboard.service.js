@@ -484,12 +484,25 @@ const getDashboardCounts = async (eventId) => {
 };
 
 // ================= CREW COUNTS =================
-// Own section on the dashboard. Crew members are people (not guests):
-//  - totals by approval status come from the Crew collection (all events)
-//  - pass / check-in numbers are scoped to the selected event
+// Own section on the dashboard. Crew members are people (not guests), and the
+// whole section follows the selected event:
+//  - totals by approval status = the crew of THAT event (same rule as the Crew
+//    page: added to it, or older crew whose pass was for it, or crew not yet
+//    attached to any event)
+//  - pass / check-in numbers are scoped to the same event
+// With no event at all, every crew member is counted.
 // A crew member saved before approval existed has no approvalStatus -> approved.
 const getCrewCounts = async (eventId) => {
-    const live = { isDeleted: { $ne: true } };
+    const live = eventId
+        ? {
+            isDeleted: { $ne: true },
+            $or: [
+                { eventId },
+                { eventId: null, passEventId: eventId },
+                { eventId: null, passEventId: null },
+            ],
+        }
+        : { isDeleted: { $ne: true } };
 
     const [total, pending, rejected, approvedExplicit, approvedLegacy] = await Promise.all([
         Crew.countDocuments(live),
