@@ -274,6 +274,8 @@ const getRsvpByToken = async (token) => {
       address: event.address || "",
       mapLink: event.mapLink || "",
       isOver: new Date(event.endDateTime).getTime() < Date.now(),
+      // Which logo the Yes / No page shows ("caratlane" | "" = Cafe Beats).
+      brand: String(process.env.RSVP_BRAND || "").trim().toLowerCase(),
     },
   };
 };

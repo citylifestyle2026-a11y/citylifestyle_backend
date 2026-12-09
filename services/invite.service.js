@@ -257,6 +257,19 @@ const sendOne = async (guest, template) => {
     return { url: "", public_id: "" };
   }
 
+  // Fixed banner for everyone (CHATBOX_INVITE_FIXED_HEADER_IMAGE_URL), no name card.
+  const fixedHeader = String(process.env.CHATBOX_INVITE_FIXED_HEADER_IMAGE_URL || "").trim();
+  if (fixedHeader) {
+    await whatsappService.sendMediaTemplateMessage({
+      phone: guest.mobileNumber,
+      templateName: template.name,
+      languageCode: template.language,
+      imageUrl: fixedHeader,
+      bodyParams: buildBodyParams(guest),
+    });
+    return { url: fixedHeader, public_id: "" };
+  }
+
   // CARD mode: the admin's uploaded design with this guest's name on it (JPG).
   const fullJpg = await generateCard(guest.name);
 

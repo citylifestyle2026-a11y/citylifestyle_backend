@@ -74,6 +74,24 @@ const sendInvitationCardsToContacts = async ({ ids }) => {
     }
 
     try {
+      // Fixed banner for everyone (e.g. CaratLane x Ratnam). Set
+      // CHATBOX_INVITE_FIXED_HEADER_IMAGE_URL; leave it empty to keep the
+      // per-guest card with the name written on it.
+      const fixedHeader = String(process.env.CHATBOX_INVITE_FIXED_HEADER_IMAGE_URL || "").trim();
+
+      if (fixedHeader) {
+        await whatsappService.sendMediaTemplateMessage({
+          phone: contact.whatsappNumber,
+          templateName,
+          languageCode,
+          imageUrl: fixedHeader,
+          bodyParams: [cleanName(contact.fullName)],
+        });
+        results.push({ ...base, status: "sent", message: "Sent." });
+        await sleep(250);
+        continue;
+      }
+
       // The admin's uploaded design with this guest's name on it (JPG), sent
       // the same way the Invitation Cards page sends it: a PNG <= 1080px.
       const fullJpg = await generateCard(contact.fullName);
