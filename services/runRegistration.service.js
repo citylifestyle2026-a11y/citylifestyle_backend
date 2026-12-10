@@ -1160,18 +1160,55 @@ const submitPublicRun = async (token, body = {}) => {
    active, the one that starts first (same rule as the dashboard).
    ========================================================= */
 
-// Approved WhatsApp template (body only, 3 variables):
-//   Hello {{1}}, Your registration for {{2}} is confirmed. ... Entry QR: {{3}}
-//   {{1}} name   {{2}} event name (the current active event's title)
-//   {{3}} ticket link  <site>/ticket?qr=<Invitation ID>
-// Set CHATBOX_LETS_RUN_TEMPLATE_NAME (+ _LANGUAGE) in .env. Without it a plain
-// text message with the same words is sent (only delivered inside WhatsApp's
-// 24-hour window).
+// Approved WhatsApp template  lets_run_registration_details  (body only, 8 variables):
+//   REGISTRATION CONFIRMED / Hi {{1}}, Thank you for registering for {{2}}. ...
+//   Date: {{3}}  Time: {{4}} onwards  Distance: {{5}}  Venue: {{6}}
+//   Google Maps Location: {{7}}  Your Entry Pass: {{8}}
+//   {{1}} name        {{2}} event name (LET'S RUN 11.0 x TRUSOLES)
+//   {{3}} date        {{4}} time         {{5}} distance (3 KM / 5 KM)
+//   {{6}} venue       {{7}} maps link    {{8}} entry pass link (the QR is on that page)
+// Set CHATBOX_LETS_RUN_TEMPLATE_NAME=lets_run_registration_details (+ _LANGUAGE) in .env.
+// Without it a plain text message with the same words is sent (only delivered
+// inside WhatsApp's 24-hour window).
+const ordinalDay = (n) => {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${{ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"}`;
+};
+
+// "Sunday, 13th December 2026" (IST)
+const longDate = (value) => {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).formatToParts(d);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  return `${get("weekday")}, ${ordinalDay(Number(get("day")))} ${get("month")} ${get("year")}`;
+};
+
+// WhatsApp rejects empty variables and variables with line breaks / long space runs.
+const waText = (value, fallback = "-") => {
+  const t = String(value ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+  return t || fallback;
+};
+
 const sendLetsRunWhatsapp = async (run) => {
   const link = buildInvitationUrl(run.qrValue);
-  // The message never uses event data: it always says "Let's Run", so it works
-  // the same with or without an event.
-  const eventName = LETS_RUN_NAME;
+  // The run's own event (or, without an event, its own date) gives date / time / venue.
+  const event = run.eventId ? await Event.findById(run.eventId).lean() : null;
+  const sched = await getRunSchedule(event, run.editionKey || "");
+
+  // Event name shown in the message. Change it in .env for the next edition.
+  const eventName = process.env.LETS_RUN_MESSAGE_NAME || "LET\u2019S RUN 11.0 \u00D7 TRUSOLES";
+  const distanceText = run.distance ? `${run.distance} KM` : process.env.LETS_RUN_DISTANCE_TEXT || "3 KM / 5 KM";
+  const venueText = [sched.venueName, sched.address].filter(Boolean).join(", ");
+  const mapLink = buildVenueLocationUrl(sched) || sched.mapLink || "";
+
   const templateName = process.env.CHATBOX_LETS_RUN_TEMPLATE_NAME;
   const languageCode = process.env.CHATBOX_LETS_RUN_TEMPLATE_LANGUAGE || "en";
 
@@ -1180,7 +1217,16 @@ const sendLetsRunWhatsapp = async (run) => {
       phone: run.mobileNumber,
       templateName,
       languageCode,
-      bodyParams: [run.name, eventName, link],
+      bodyParams: [
+        waText(run.name, "Runner"),
+        waText(eventName),
+        waText(longDate(sched.startDateTime)),
+        waText(formatEventTime(sched.startDateTime)),
+        waText(distanceText),
+        waText(venueText),
+        waText(mapLink),
+        waText(link),
+      ],
     });
     return;
   }
@@ -1188,11 +1234,19 @@ const sendLetsRunWhatsapp = async (run) => {
   await whatsappService.sendTextMessage({
     phone: run.mobileNumber,
     message:
-      `Hello ${run.name},\n\n` +
-      `Your registration for ${eventName} is confirmed.\n\n` +
-      "Your entry QR code is available at the link below. Please show it at the venue entrance.\n\n" +
-      `Entry QR: ${link}\n\n` +
-      "Thank you for registering.",
+      `REGISTRATION CONFIRMED\n\n` +
+      `Hi ${run.name},\n\n` +
+      `Thank you for registering for ${eventName}.\n\n` +
+      `Your registration has been successfully confirmed.\n\n` +
+      `Event Details:\n\n` +
+      `Date: ${longDate(sched.startDateTime)}\n` +
+      `Time: ${formatEventTime(sched.startDateTime)} onwards\n` +
+      `Distance: ${distanceText}\n` +
+      `Venue: ${venueText}\n\n` +
+      `Google Maps Location:\n${mapLink}\n\n` +
+      `Please arrive at the venue on time for check-in.\n\n` +
+      `Your Entry Pass:\n${link}\n\n` +
+      `Regards,\nTeam Let's Run\nCity Lifestyle & Social Gathering`,
   });
 };
 
