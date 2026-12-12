@@ -76,6 +76,13 @@ const memberSchema = new mongoose.Schema(
     // "Status" column of the sheet (e.g. Active).
     memberStatus: { type: String, trim: true, default: "Active" },
 
+    // Where the contact comes from: "cl" = City Lifestyle, "lr" = Let's Run. The
+    // SAME number in both has both tags. A member saved before this field
+    // existed (no value) is a City Lifestyle member.
+    sources: { type: [{ type: String, enum: ["cl", "lr"] }], default: ["cl"] },
+    // Marks the rows seen by the last full Let's Run sync.
+    lrSyncStamp: { type: String, default: "" },
+
     // Editions this member has already been moved to (Guest List).
     movedTo: {
       type: [

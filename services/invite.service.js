@@ -8,6 +8,9 @@ const { normalizeMobileNumber } = require("../utils/normalizeMobileNumber");
 const uploadToLocal = require("../utils/localUpload.util");
 const whatsappService = require("./whatsapp.service");
 const cardService = require("./inviteCard.service");
+const { getDefaultEvent } = require("../utils/defaultEvent");
+const { resolveWaVars, DEFAULT_INVITE_CARD_VARS } = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate } = require("../utils/eventWaVars");
 const { generateCard } = cardService;
 
 const NAME_HEADERS = ["name", "fullname", "guestname"];
@@ -209,7 +212,7 @@ const list = async ({ page = 1, limit = 10, search = "", status = "" }) => {
 // If both are set, TEXT mode wins. Remove the text variable to go back to cards.
 const isTextMode = () => Boolean(String(process.env.CHATBOX_INVITE_TEXT_TEMPLATE_NAME || "").trim());
 
-const getTemplate = () => {
+const getEnvTemplate = () => {
   const textName = String(process.env.CHATBOX_INVITE_TEXT_TEMPLATE_NAME || "").trim();
   if (textName) {
     return {
@@ -233,6 +236,25 @@ const getTemplate = () => {
   };
 };
 
+// The card message of the CURRENT ACTIVE EVENT (Create / Edit Event -> tab 2 "Invitation card
+// message") wins - no .env change needed for a new event. Blank = the .env templates above.
+// The event template is an image-header (card) template; {{1}}, {{2}} ... follow the
+// variables listed on the event (blank = {{1}} guest name only).
+const getTemplate = async () => {
+  let event = null;
+  try {
+    event = await getDefaultEvent();
+  } catch (error) {
+    console.error("Invite card: could not read the active event:", error?.message || error);
+  }
+
+  const own = event ? getEventTemplate(event, "InviteCard") : null;
+  if (own) {
+    return { name: own.name, language: own.language, textOnly: false, event };
+  }
+  return getEnvTemplate();
+};
+
 // WhatsApp rejects a body variable that is empty, has newlines/tabs, or has
 // 4+ consecutive spaces. Always send a clean, non-empty name.
 const cleanTemplateName = (name) =>
@@ -243,7 +265,14 @@ const cleanTemplateName = (name) =>
     .slice(0, 60) || "Guest";
 
 // {{1}} = guest name (same for both modes).
-const buildBodyParams = (guest) => [cleanTemplateName(guest.name)];
+const buildBodyParams = (guest, template) =>
+  template && template.event
+    ? resolveWaVars(
+        template.event.waInviteCardVars,
+        DEFAULT_INVITE_CARD_VARS,
+        buildEventVarMap({ event: template.event, name: cleanTemplateName(guest.name) })
+      )
+    : [cleanTemplateName(guest.name)];
 
 const sendOne = async (guest, template) => {
   // TEXT mode: no card, no image upload - just the approved text template.
@@ -252,7 +281,7 @@ const sendOne = async (guest, template) => {
       phone: guest.mobileNumber,
       templateName: template.name,
       languageCode: template.language,
-      bodyParams: buildBodyParams(guest),
+      bodyParams: buildBodyParams(guest, template),
     });
     return { url: "", public_id: "" };
   }
@@ -265,7 +294,7 @@ const sendOne = async (guest, template) => {
       templateName: template.name,
       languageCode: template.language,
       imageUrl: fixedHeader,
-      bodyParams: buildBodyParams(guest),
+      bodyParams: buildBodyParams(guest, template),
     });
     return { url: fixedHeader, public_id: "" };
   }
@@ -301,7 +330,7 @@ const sendOne = async (guest, template) => {
       templateName: template.name,
       languageCode: template.language,
       imageUrl: saved.url.replace("/uploads/", "/api/uploads/"),
-      bodyParams: buildBodyParams(guest),
+      bodyParams: buildBodyParams(guest, template),
     });
   } catch (err) {
     // Keep the card URL on the error so the admin can open it and see
@@ -355,7 +384,7 @@ const runQueue = async (ids, template) => {
 // POST /send  { ids?: [] , all?: true , includeSent?: false }
 // all=true  -> every pending + failed guest.
 const send = async ({ ids, all, includeSent = false }) => {
-  const template = getTemplate(); // fails fast with a clear message
+  const template = await getTemplate(); // fails fast with a clear message
 
   if (workerRunning) {
     throw new AppError("Invitations are already being sent. Please wait for it to finish.", 409);

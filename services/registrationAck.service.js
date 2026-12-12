@@ -1,7 +1,11 @@
 const whatsappService = require("./whatsapp.service");
 const { toReferenceList } = require("../utils/splitReferences");
-const Event = require("../models/event.model");
-const { notRunEvent } = require("../utils/runEvent");
+const { getDefaultEvent } = require("../utils/defaultEvent");
+const {
+  resolveWaVars,
+  DEFAULT_REGISTRATION_EVENT_VARS,
+} = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate } = require("../utils/eventWaVars");
 
 // "Registration received" WhatsApp message, sent right after someone submits
 // the public form - both the normal form (/city-lifestyle) and a
@@ -82,41 +86,29 @@ const cleanInvitedBy = (references) => {
 
 // Same rule the admin panel uses for "Active Event (Default)": among active
 // events, the running one (earliest start), else the one that ended last.
-// Let's Run is not a PARV-style event, so it is left out. Never throws.
-const getActiveEventName = async () => {
+// Never throws (returns null).
+const getActiveEvent = async () => {
   try {
-    const now = Date.now();
-    const events = await Event.find({ isActive: true, ...notRunEvent() })
-      .select("title startDateTime endDateTime")
-      .lean();
-    const ends = (e) => (e.endDateTime ? new Date(e.endDateTime).getTime() : null);
-    const running = events
-      .filter((e) => ends(e) !== null && ends(e) >= now)
-      .sort((a, b) => new Date(a.startDateTime || 0) - new Date(b.startDateTime || 0))[0];
-    const picked =
-      running ||
-      events
-        .filter((e) => ends(e) !== null && ends(e) < now)
-        .sort((a, b) => ends(b) - ends(a))[0];
-    return String(picked?.title || "")
-      .replace(/[\r\n\t]+/g, " ")
-      .replace(/\s{2,}/g, " ")
-      .trim()
-      .slice(0, 60);
+    return await getDefaultEvent();
   } catch (error) {
     console.error("[RegistrationAck] Could not read the active event:", error?.message || error);
-    return "";
+    return null;
   }
 };
 
 const sendRegistrationAck = async ({ name, phone, references }) => {
   let key = "";
   try {
+    // 1) the active event's OWN template (Create / Edit Event -> tab 2)
+    // 2) .env event-name template (3 variables), 3) .env original template (2 variables)
+    const activeEvent = await getActiveEvent();
+    const ownTemplate = activeEvent ? getEventTemplate(activeEvent, "Registration") : null;
+
     const templateName = String(process.env.CHATBOX_REGISTRATION_TEMPLATE_NAME || "").trim();
 
-    if (!templateName) {
+    if (!ownTemplate && !templateName) {
       console.warn(
-        "[RegistrationAck] NOT SENT: set CHATBOX_REGISTRATION_TEMPLATE_NAME in the server environment, then redeploy/restart."
+        "[RegistrationAck] NOT SENT: set the Registration template on the active event (Edit Event -> tab 2) or CHATBOX_REGISTRATION_TEMPLATE_NAME in the server environment."
       );
       return false;
     }
@@ -136,35 +128,59 @@ const sendRegistrationAck = async ({ name, phone, references }) => {
     }
     recentlySent.set(key, now);
 
-    // Event-name template (3 variables) when it is set AND an active event
-    // exists; otherwise the original 2-variable template, unchanged.
-    const eventTemplateName = String(
-      process.env.CHATBOX_REGISTRATION_EVENT_TEMPLATE_NAME || ""
-    ).trim();
-    const eventName = eventTemplateName ? await getActiveEventName() : "";
-    const useEventTemplate = Boolean(eventTemplateName && eventName);
+    const invitedBy = cleanInvitedBy(references);
+    let sendName;
+    let languageCode;
+    let bodyParams;
+    let eventName = "";
 
-    const languageCode = String(
-      (useEventTemplate && process.env.CHATBOX_REGISTRATION_EVENT_TEMPLATE_LANGUAGE) ||
-        process.env.CHATBOX_REGISTRATION_TEMPLATE_LANGUAGE ||
-        "en"
-    ).trim();
+    if (ownTemplate) {
+      sendName = ownTemplate.name;
+      languageCode = ownTemplate.language;
+      bodyParams = resolveWaVars(
+        activeEvent.waRegistrationVars,
+        DEFAULT_REGISTRATION_EVENT_VARS,
+        buildEventVarMap({ event: activeEvent, name: cleanName(name), invitedBy })
+      );
+      eventName = String(activeEvent.title || "");
+    } else {
+      // Event-name template (3 variables) when it is set AND an active event
+      // exists; otherwise the original 2-variable template, unchanged.
+      const eventTemplateName = String(
+        process.env.CHATBOX_REGISTRATION_EVENT_TEMPLATE_NAME || ""
+      ).trim();
+      eventName = String(activeEvent?.title || "")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\s{2,}/g, " ")
+        .trim()
+        .slice(0, 60);
+      const useEventTemplate = Boolean(eventTemplateName && eventName);
 
-    await whatsappService.sendTemplateMessage({
-      phone,
-      templateName: useEventTemplate ? eventTemplateName : templateName,
-      languageCode,
+      sendName = useEventTemplate ? eventTemplateName : templateName;
+      languageCode = String(
+        (useEventTemplate && process.env.CHATBOX_REGISTRATION_EVENT_TEMPLATE_LANGUAGE) ||
+          process.env.CHATBOX_REGISTRATION_TEMPLATE_LANGUAGE ||
+          "en"
+      ).trim();
       // The number of values MUST equal the number of {{variables}} in the
       // approved template, or WhatsApp rejects it (error 132000).
       //   original:       {{1}} name  {{2}} invited by (reference)
       //   event template: {{1}} name  {{2}} active event  {{3}} invited by
-      bodyParams: useEventTemplate
-        ? [cleanName(name), eventName, cleanInvitedBy(references)]
-        : [cleanName(name), cleanInvitedBy(references)],
+      bodyParams = useEventTemplate
+        ? [cleanName(name), eventName, invitedBy]
+        : [cleanName(name), invitedBy];
+      if (!useEventTemplate) eventName = "";
+    }
+
+    await whatsappService.sendTemplateMessage({
+      phone,
+      templateName: sendName,
+      languageCode,
+      bodyParams,
     });
     console.log(
-      `[RegistrationAck] SENT to ${key} using template "${useEventTemplate ? eventTemplateName : templateName}"${
-        useEventTemplate ? ` for event "${eventName}"` : ""
+      `[RegistrationAck] SENT to ${key} using template "${sendName}"${
+        eventName ? ` for event "${eventName}"` : ""
       }.`
     );
     return true;

@@ -8,6 +8,26 @@ const getAllMembers = async (req, res, next) => {
   }
 };
 
+// POST /api/members/sync-lets-run - copy the Let's Run contacts in now
+const syncLetsRun = async (req, res, next) => {
+  try {
+    const data = await require("../services/letsRunContactSync.service").syncFromLetsRun({ full: true });
+    if (data.skipped) {
+      return res.status(400).json({
+        success: false,
+        message: "Let's Run database is not connected. Add LETS_RUN_MONGO_URI to the .env and restart the server.",
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: `Let's Run synced: ${data.created} new, ${data.merged} updated, ${data.detached} removed.`,
+      data,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 const getProfessions = async (req, res, next) => {
   try {
     const data = await memberService.getMemberProfessions();
@@ -148,6 +168,7 @@ const exportMembers = async (req, res, next) => {
 };
 
 module.exports = {
+  syncLetsRun,
   bulkDeleteNeedsFix,
   exportMembers,
   getAllMembers,

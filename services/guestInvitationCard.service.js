@@ -16,6 +16,8 @@ const AppError = require("../utils/AppError");
 const uploadToLocal = require("../utils/localUpload.util");
 const whatsappService = require("./whatsapp.service");
 const { generateCard } = require("./inviteCard.service");
+const { resolveWaVars, DEFAULT_GUEST_CARD_VARS } = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate, getEventForPerson } = require("../utils/eventWaVars");
 
 const DEFAULT_TEMPLATE = "invition_card_template";
 
@@ -39,7 +41,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // POST /api/contacts/send-invitation-card   body: { ids: [...] }
 // One guest at a time, so one failure never stops the rest.
 const sendInvitationCardsToContacts = async ({ ids }) => {
-  const { templateName, languageCode } = getConfig();
+  const { templateName: envTemplateName, languageCode: envLanguageCode } = getConfig();
 
   const contactIds = Array.isArray(ids)
     ? [...new Set(ids.map(String))].filter((id) => mongoose.Types.ObjectId.isValid(id))
@@ -74,6 +76,19 @@ const sendInvitationCardsToContacts = async ({ ids }) => {
     }
 
     try {
+      // Template of the guest's event (Create / Edit Event -> tab 2) wins; blank = .env.
+      const event = await getEventForPerson(contact);
+      const own = event ? getEventTemplate(event, "GuestCard") : null;
+      const templateName = own ? own.name : envTemplateName;
+      const languageCode = own ? own.language : envLanguageCode;
+      const bodyParams = own
+        ? resolveWaVars(
+            event.waGuestCardVars,
+            DEFAULT_GUEST_CARD_VARS,
+            buildEventVarMap({ event, name: cleanName(contact.fullName) })
+          )
+        : [cleanName(contact.fullName)];
+
       // Fixed banner for everyone (e.g. CaratLane x Ratnam). Set
       // CHATBOX_INVITE_FIXED_HEADER_IMAGE_URL; leave it empty to keep the
       // per-guest card with the name written on it.
@@ -85,7 +100,7 @@ const sendInvitationCardsToContacts = async ({ ids }) => {
           templateName,
           languageCode,
           imageUrl: fixedHeader,
-          bodyParams: [cleanName(contact.fullName)],
+          bodyParams,
         });
         results.push({ ...base, status: "sent", message: "Sent." });
         await sleep(250);
@@ -117,7 +132,7 @@ const sendInvitationCardsToContacts = async ({ ids }) => {
         templateName,
         languageCode,
         imageUrl: saved.url.replace("/uploads/", "/api/uploads/"),
-        bodyParams: [cleanName(contact.fullName)],
+        bodyParams,
       });
 
       results.push({ ...base, status: "sent", message: "Sent." });

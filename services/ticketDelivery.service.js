@@ -112,10 +112,15 @@ const deliverTicketPdf = async (ticket) => {
     const recipientMobileNumber =
       ticket?.attendee?.mobileNumber || booking.mobileNumber;
 
+    // The event's own ticket template (tab 2 of Create / Edit Event) wins; blank = .env.
     const templateName =
-      process.env.CHATBOX_TICKET_TEMPLATE_NAME || "event_ticket_download";
+      String(event.waTicketTemplate || "").trim() ||
+      process.env.CHATBOX_TICKET_TEMPLATE_NAME ||
+      "event_ticket_download";
     const templateLanguage =
-      process.env.CHATBOX_TICKET_TEMPLATE_LANGUAGE || "en";
+      (event.waTicketTemplate && String(event.waTicketLanguage || "").trim()) ||
+      process.env.CHATBOX_TICKET_TEMPLATE_LANGUAGE ||
+      "en";
 
     // WhatsApp send is isolated in its own try/catch so a Chatbox-side
     // failure here is never confused in the logs with a PDF-generation

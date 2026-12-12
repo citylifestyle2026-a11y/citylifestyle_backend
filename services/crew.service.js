@@ -878,6 +878,7 @@ const cancelPassesOfCrew = async ({ ids }, adminId, { notify = true } = {}) => {
 
     try {
       // Read the event name BEFORE the cancel (it clears passEventId).
+      const cancelEventId = member.passEventId || null;
       let editionName = "";
       if (notify && member.passEventId) {
         const event = await Event.findById(member.passEventId).select("title edition").lean();
@@ -914,7 +915,7 @@ const cancelPassesOfCrew = async ({ ids }, adminId, { notify = true } = {}) => {
       let messageError = "";
       if (notify) {
         try {
-          await sendPassCancelledMessage(member, editionName);
+          await sendPassCancelledMessage(member, editionName, cancelEventId);
           await Crew.updateOne({ _id: member._id }, { $set: { passCancelMessageSentAt: new Date() } });
           messageSent = true;
         } catch (error) {

@@ -15,6 +15,7 @@ const { normalizeInstagramId, isValidInstagramId, parseInstagramLink } = require
 const { normalizeMobileNumber } = require("../utils/normalizeMobileNumber");
 const uploadImage = require("../utils/localUpload.util");
 const deleteImage = require("../utils/deleteLocalFile");
+const { ensureLetsRunFresh, isLetsRunConfigured } = require("./letsRunContactSync.service");
 
 // ================= MEMBER PHOTO HELPERS =================
 // Profile photo + spouse profile photo arrive as multer files
@@ -641,6 +642,13 @@ const buildMemberQuery = (
     });
   }
 
+  // Source tab: City Lifestyle / Let's Run (a number in both shows under both).
+  if (query.source === "lr") {
+    and.push({ sources: "lr" });
+  } else if (query.source === "cl") {
+    and.push({ $or: [{ sources: "cl" }, { sources: { $exists: false } }] });
+  }
+
   if (query.profession) {
     filter.profession = new RegExp(`^${escapeRegex(String(query.profession).trim())}$`, "i");
   }
@@ -701,6 +709,9 @@ const buildMemberQuery = (
 };
 
 const getAllMembers = async (query = {}) => {
+  // Let's Run contacts are copied in (first time: wait, later: in the background).
+  await ensureLetsRunFresh();
+
   const page = Math.max(Number(query.page) || 1, 1);
   const limit = Math.min(Math.max(Number(query.limit) || 10, 1), 100000);
   const sortBy = SORTABLE.includes(query.sortBy) ? query.sortBy : "name";
@@ -731,7 +742,7 @@ const getAllMembers = async (query = {}) => {
   // Numbers on the All / Not in Guest List / In Guest List tabs (whole
   // directory, independent of search and other filters).
   // Blocked members are left out of every tab except "Blocked".
-  const [all, inGuestList, invalidCount, duplicateCount, blockedCount] = await Promise.all([
+  const [all, inGuestList, invalidCount, duplicateCount, blockedCount, clCount, lrCount] = await Promise.all([
     Member.countDocuments(notBlocked),
     Member.countDocuments({
       ...notBlocked,
@@ -743,6 +754,8 @@ const getAllMembers = async (query = {}) => {
     Member.countDocuments({ ...notBlocked, mobileStatus: "invalid" }),
     Member.countDocuments({ ...notBlocked, mobileStatus: "duplicate" }),
     blockedMatch ? Member.countDocuments(blockedMatch) : Promise.resolve(0),
+    Member.countDocuments({ ...notBlocked, $or: [{ sources: "cl" }, { sources: { $exists: false } }] }),
+    Member.countDocuments({ ...notBlocked, sources: "lr" }),
   ]);
   const needsFix = invalidCount + duplicateCount;
 
@@ -772,7 +785,10 @@ const getAllMembers = async (query = {}) => {
       blocked: blockedCount,
       invalid: invalidCount,
       duplicate: duplicateCount,
+      cl: clCount,
+      lr: lrCount,
     },
+    letsRunConnected: isLetsRunConfigured(),
     pagination: {
       total,
       page,
@@ -1279,6 +1295,20 @@ const releaseMembersWithoutContact = async ({ memberIds = [], mobiles = [] } = {
 
 const deleteMember = async (id) => {
   if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Invalid Contact ID", 400);
+  const current = await Member.findById(id).select("sources").lean();
+  if (!current) throw new AppError("Contact not found", 404);
+
+  // Let's Run-only contact: it belongs to Let's Run - delete it there.
+  const sources = current.sources && current.sources.length ? current.sources : ["cl"];
+  if (!sources.includes("cl")) {
+    throw new AppError("This contact belongs to Let's Run. Delete it in Let's Run.", 400);
+  }
+  // In both City Lifestyle and Let's Run: it stays as a Let's Run contact.
+  if (sources.includes("lr")) {
+    const kept = await Member.findByIdAndUpdate(id, { $pull: { sources: "cl" } }, { new: true });
+    return kept;
+  }
+
   const member = await Member.findByIdAndDelete(id);
   if (!member) throw new AppError("Contact not found", 404);
   await removeFiles([member.profileImagePublicId, member.spouseProfileImagePublicId]);

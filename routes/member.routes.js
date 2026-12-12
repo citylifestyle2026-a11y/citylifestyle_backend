@@ -41,6 +41,9 @@ router.post(
   memberController.importMembers
 );
 
+// Copy the Let's Run Contact Book in now (also happens automatically).
+router.post("/sync-lets-run", protect, memberController.syncLetsRun);
+
 // Move members (ids, or every member matching filters) to Guest List.
 router.post("/move-to-guest-list", protect, memberController.moveToGuestList);
 

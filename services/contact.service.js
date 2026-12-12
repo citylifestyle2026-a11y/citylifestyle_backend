@@ -1297,9 +1297,14 @@ const bulkUpdateApprovalStatus = async ({ ids, status, confirmBlocked }, adminId
   let rejectionSent = 0;
   let rejectionFailed = 0;
   let rejectionError = "";
-  const rejectionUsedTemplate = Boolean(
-    String(process.env.CHATBOX_REJECTION_TEMPLATE_NAME || "").trim()
-  );
+  const rejectionUsedTemplate =
+    Boolean(String(process.env.CHATBOX_REJECTION_TEMPLATE_NAME || "").trim()) ||
+    Boolean(
+      String(
+        (await require("../utils/defaultEvent").getDefaultEvent().catch(() => null))
+          ?.waRejectionTemplate || ""
+      ).trim()
+    );
 
   if (status === "rejected") {
     const { sendRejectionMessage } = require("./contactNotification.service");
@@ -1447,6 +1452,7 @@ const cancelPassesOfContacts = async ({ ids }, adminId) => {
 
     try {
       // Read the edition BEFORE the cancel (it clears passEventId).
+      const cancelEventId = contact.passEventId || null;
       let editionName = contact.editionName || "";
       if (contact.passEventId) {
         const event = await Event.findById(contact.passEventId)
@@ -1485,7 +1491,7 @@ const cancelPassesOfContacts = async ({ ids }, adminId) => {
       let messageSent = false;
       let messageError = "";
       try {
-        await sendPassCancelledMessage(contact, editionName);
+        await sendPassCancelledMessage(contact, editionName, cancelEventId);
         await Contact.updateOne(
           { _id: contact._id },
           { $set: { passCancelMessageSentAt: new Date() } }

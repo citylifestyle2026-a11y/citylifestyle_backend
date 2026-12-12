@@ -89,9 +89,13 @@ const sendRegistrationWhatsAppNotification = async (booking, event, tickets) => 
   }
 
   const templateName =
-    process.env.CHATBOX_REGISTRATION_TEMPLATE_NAME || "event_registration_link";
+    String(event.waRegLinkTemplate || "").trim() ||
+    process.env.CHATBOX_REGISTRATION_TEMPLATE_NAME ||
+    "event_registration_link";
   const templateLanguage =
-    process.env.CHATBOX_REGISTRATION_TEMPLATE_LANGUAGE || "en";
+    (event.waRegLinkTemplate && String(event.waRegLinkLanguage || "").trim()) ||
+    process.env.CHATBOX_REGISTRATION_TEMPLATE_LANGUAGE ||
+    "en";
 
   const bodyParams = buildRegistrationBodyParams({ booking, event });
 

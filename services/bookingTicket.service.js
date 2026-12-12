@@ -201,9 +201,13 @@ const resendTicket = async (ticketId) => {
     ticket?.attendee?.mobileNumber || booking.mobileNumber;
 
   const templateName =
-    process.env.CHATBOX_TICKET_TEMPLATE_NAME || "event_ticket_download";
+    String(event.waTicketTemplate || "").trim() ||
+    process.env.CHATBOX_TICKET_TEMPLATE_NAME ||
+    "event_ticket_download";
   const templateLanguage =
-    process.env.CHATBOX_TICKET_TEMPLATE_LANGUAGE || "en";
+    (event.waTicketTemplate && String(event.waTicketLanguage || "").trim()) ||
+    process.env.CHATBOX_TICKET_TEMPLATE_LANGUAGE ||
+    "en";
 
   await whatsappService.sendTemplateMessage({
     phone: recipientMobileNumber,

@@ -8,6 +8,7 @@
     "dev": "nodemon server.js",
     "seed:admin": "node scripts/seedAdmin.js",
     "face:backfill": "node scripts/backfillFaceDescriptors.js",
+    "members:sync-lets-run": "node scripts/syncLetsRunContacts.js",
      "assign:expired-guests:dry": "node scripts/assignExpiredEventToGuests.js --dry-run",
   "assign:expired-guests": "node scripts/assignExpiredEventToGuests.js",
     "fix:duplicates:dry": "node scripts/fixCrossEditionDuplicates.js",

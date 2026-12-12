@@ -1,7 +1,6 @@
 const mongoose = require("mongoose");
 const Event = require("../models/event.model");
-const { notRunEvent, isRunEventTitle } = require("../utils/runEvent");
-const RunRegistration = require("../models/runRegistration.model");
+const { notRunEvent } = require("../utils/runEvent");
 const TicketType = require("../models/ticketType.model");
 const Booking = require("../models/booking.model");
 const BookingTicket = require("../models/bookingTicket.model");
@@ -11,6 +10,7 @@ const uploadImage = require("../utils/localUpload.util");
 const deleteLocalFile = require("../utils/deleteLocalFile");
 const generateEventCode = require("../utils/generateEventCode");
 const { cleanupAfterEventDelete } = require("./eventCleanup.service");
+const { normalizeVarKeys } = require("../utils/waTemplateVars");
 
 // ================= EVENT EXPIRY STATUS SYNC (NO CRON) =================
 // Persists the derived expiry status onto the Event document itself,
@@ -45,8 +45,82 @@ const syncEventExpiryStatus = async (event) => {
   return event;
 };
 
+// ================= MESSAGES & PASS DESIGN (per event) =================
+// Optional settings of tab 2 in Create / Edit Event (see event.model.js).
+// Files come from multer `upload.fields` as { image: [file], passBgDesktop: [file], ... }.
+// A body flag  remove<Name>=true  clears one picture (back to the website default).
+const EVENT_IMAGE_KEYS = ["passBgDesktop", "passBgMobile", "passLogo", "rsvpLogo"];
+const firstFile = (files, key) => (files && files[key] && files[key][0]) || null;
+
+// [field name, label used in an error message]
+const WA_TEXT_FIELDS = [
+  ["waRegistrationTemplate"],
+  ["waRegistrationLanguage"],
+  ["waInvitationTemplate"],
+  ["waInvitationLanguage"],
+  ["waReminderTemplate"],
+  ["waReminderLanguage"],
+  ["waInviteCardTemplate"],
+  ["waInviteCardLanguage"],
+  ["waRejectionTemplate"],
+  ["waRejectionLanguage"],
+  ["waPassCancelTemplate"],
+  ["waPassCancelLanguage"],
+  ["waGuestCardTemplate"],
+  ["waGuestCardLanguage"],
+];
+const WA_VAR_FIELDS = [
+  ["waRegistrationVars", "Registration message variables"],
+  ["waInvitationVars", "Invitation message variables"],
+  ["waReminderVars", "Reminder message variables"],
+  ["waInviteCardVars", "Invitation card message variables"],
+  ["waRejectionVars", "Rejection message variables"],
+  ["waPassCancelVars", "Pass cancelled message variables"],
+  ["waGuestCardVars", "Guest invitation card message variables"],
+];
+
+// current = the event's existing values (undefined on create). A field that is not in the
+// request keeps its current value, so old clients / old events are never wiped.
+const buildWaSettings = (data = {}, current = {}) => {
+  const out = {};
+  for (const [field] of WA_TEXT_FIELDS) {
+    out[field] = data[field] !== undefined ? String(data[field] || "").trim() : current[field] || "";
+  }
+  for (const [field, label] of WA_VAR_FIELDS) {
+    out[field] = data[field] !== undefined ? normalizeVarKeys(data[field], label) : current[field] || "";
+  }
+  return out;
+};
+
+// current: the event's existing eventImages (plain object). Returns the new eventImages
+// and the old public ids that must be deleted from disk after the save.
+const buildEventImages = async (current = {}, files = {}, body = {}) => {
+  const next = {};
+  const toDelete = [];
+
+  for (const key of EVENT_IMAGE_KEYS) {
+    const old = (current && current[key]) || {};
+    let entry = { url: old.url || "", publicId: old.publicId || "" };
+
+    const file = firstFile(files, key);
+    const remove = String(body[`remove${key[0].toUpperCase()}${key.slice(1)}`] || "") === "true";
+
+    if (file) {
+      const uploaded = await uploadImage(file, "event-management/events");
+      if (entry.publicId) toDelete.push(entry.publicId);
+      entry = { url: uploaded.url, publicId: uploaded.public_id };
+    } else if (remove) {
+      if (entry.publicId) toDelete.push(entry.publicId);
+      entry = { url: "", publicId: "" };
+    }
+    next[key] = entry;
+  }
+  return { eventImages: next, toDelete };
+};
+
 // Create Event
-exports.createEvent = async (data, file, adminId) => {
+exports.createEvent = async (data, files, adminId) => {
+  const file = firstFile(files, "image");
   let imageUrl = "";
   let imagePublicId = "";
 
@@ -64,6 +138,10 @@ exports.createEvent = async (data, file, adminId) => {
   // eventCode's comment in event.model.js.
   const eventCode = await generateEventCode();
 
+  // Validated BEFORE anything is saved, so a typo in a variable list is shown to the admin.
+  const waSettings = buildWaSettings(data);
+  const { eventImages } = await buildEventImages({}, files, data);
+
   const event = await Event.create({
     title: data.title,
     edition: data.edition,
@@ -80,6 +158,8 @@ exports.createEvent = async (data, file, adminId) => {
     videoLinks: data.videoLinks ? JSON.parse(data.videoLinks) : [],
     image: imageUrl,
     imagePublicId: imagePublicId,
+    ...waSettings,
+    eventImages,
     createdBy: adminId || null,
     eventCode,
     // Written explicitly (not left to the schema default alone) so every
@@ -205,7 +285,8 @@ exports.getAllEvents = async (query) => {
 };
 
 // Update Event
-exports.updateEvent = async (id, data, file) => {
+exports.updateEvent = async (id, data, files) => {
+  const file = firstFile(files, "image");
   if (!mongoose.Types.ObjectId.isValid(id)) {
     throw new Error("Invalid Event ID");
   }
@@ -218,6 +299,13 @@ exports.updateEvent = async (id, data, file) => {
 
   let imageUrl = event.image;
   let imagePublicId = event.imagePublicId;
+
+  const waSettings = buildWaSettings(data, event.toObject());
+  const { eventImages, toDelete } = await buildEventImages(
+    event.eventImages ? event.eventImages.toObject?.() || event.eventImages : {},
+    files,
+    data
+  );
 
   if (file) {
     const uploadedImage = await uploadImage(
@@ -256,12 +344,19 @@ exports.updateEvent = async (id, data, file) => {
         : event.videoLinks,
       image: imageUrl,
       imagePublicId: imagePublicId,
+      ...waSettings,
+      eventImages,
     },
     {
       new: true,
       runValidators: true,
     }
   ).populate("createdBy", "name");
+
+  // replaced / removed pass pictures are no longer needed
+  for (const publicId of toDelete) {
+    await deleteLocalFile(publicId);
+  }
 
   // endDateTime may have just changed (earlier or later), so re-resolve
   // and persist the correct expiry status immediately rather than
@@ -310,18 +405,6 @@ exports.deleteEvent = async (id, adminId) => {
     }
   );
 
-  // "Let's Run" event: its run registrations (Run Report rows) are deleted with
-  // the event, together with their QR image files. Other events are untouched.
-  let runRegistrationsRemoved = 0;
-  if (isRunEventTitle(event.title)) {
-    const runs = await RunRegistration.find({ eventId: id }).select("qrImagePublicId").lean();
-    const result = await RunRegistration.deleteMany({ eventId: id });
-    runRegistrationsRemoved = result.deletedCount || 0;
-    for (const run of runs) {
-      await deleteLocalFile(run.qrImagePublicId);
-    }
-  }
-
   return {
     success: true,
     message: "Event deleted successfully.",
@@ -331,7 +414,6 @@ exports.deleteEvent = async (id, adminId) => {
       guestListRemoved: 0,
       guestListHidden: 0,
       contactBookCleared: 0,
-      runRegistrationsRemoved,
     },
   };
 };

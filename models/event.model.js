@@ -82,6 +82,53 @@ const eventSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // ---- Messages & pass design of this event (set in Create / Edit Event, tab 2) ----
+    // Every field is OPTIONAL. Blank = what the .env / website already used, so existing
+    // events keep working and a new event needs NO code change or restart.
+    //
+    // For each WhatsApp message: approved template name + language, and "vars" = what
+    // {{1}}, {{2}} ... of that template are, in order (comma separated keys, see
+    // utils/waTemplateVars.js).
+    //   waRegistration* -> "registration received" message after the public form
+    //   waInvitation*   -> invitation / pass message (digital pass link)
+    //   waReminder*     -> attendance Yes / No reminder
+    //   waInviteCard*   -> message sent together with the invitation card (Invite Cards)
+    waRegistrationTemplate: { type: String, trim: true, default: "" },
+    waRegistrationLanguage: { type: String, trim: true, default: "" },
+    waRegistrationVars: { type: String, trim: true, default: "" },
+    waInvitationTemplate: { type: String, trim: true, default: "" },
+    waInvitationLanguage: { type: String, trim: true, default: "" },
+    waInvitationVars: { type: String, trim: true, default: "" },
+    waReminderTemplate: { type: String, trim: true, default: "" },
+    waReminderLanguage: { type: String, trim: true, default: "" },
+    waReminderVars: { type: String, trim: true, default: "" },
+    waInviteCardTemplate: { type: String, trim: true, default: "" },
+    waInviteCardLanguage: { type: String, trim: true, default: "" },
+    waInviteCardVars: { type: String, trim: true, default: "" },
+    // More messages (same meaning as above). Rejection / pass-cancel / guest invitation card
+    // use the event of the person's pass or edition, else the active event.
+    //   waRejection*  -> "Rejected" message to a contact
+    //   waPassCancel* -> "Pass cancelled" message
+    //   waGuestCard*  -> Guest List -> "Send Invitation Card" message
+    waRejectionTemplate: { type: String, trim: true, default: "" },
+    waRejectionLanguage: { type: String, trim: true, default: "" },
+    waRejectionVars: { type: String, trim: true, default: "" },
+    waPassCancelTemplate: { type: String, trim: true, default: "" },
+    waPassCancelLanguage: { type: String, trim: true, default: "" },
+    waPassCancelVars: { type: String, trim: true, default: "" },
+    waGuestCardTemplate: { type: String, trim: true, default: "" },
+    waGuestCardLanguage: { type: String, trim: true, default: "" },
+    waGuestCardVars: { type: String, trim: true, default: "" },
+    // Pass (/ticket) and Yes / No page (/rsvp) pictures. Empty = the website's default.
+    //   passBgDesktop / passBgMobile -> background behind the pass (mobile empty = desktop)
+    //   passLogo                     -> logo at the top of the pass
+    //   rsvpLogo                     -> logo at the top of the Yes / No page
+    eventImages: {
+      passBgDesktop: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      passBgMobile: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      passLogo: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+      rsvpLogo: { url: { type: String, default: "" }, publicId: { type: String, default: "" } },
+    },
     termsConditions: {
       type: String,
       required: true,

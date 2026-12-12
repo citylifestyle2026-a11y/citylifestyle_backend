@@ -1,4 +1,10 @@
 const whatsappService = require("./whatsapp.service");
+const {
+  resolveWaVars,
+  DEFAULT_REJECTION_VARS,
+  DEFAULT_PASS_CANCEL_VARS,
+} = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate, getEventForPerson } = require("../utils/eventWaVars");
 
 /**
  * WhatsApp messages sent to Contact List people when an admin acts on them.
@@ -38,6 +44,22 @@ const buildRejectionText = (name) => {
 // Throws on failure — the caller decides that a failed message must not
 // block the status change itself.
 const sendRejectionMessage = async (contact) => {
+  // The event's own template (Create / Edit Event -> tab 2) wins; blank = .env, then plain text.
+  const event = await getEventForPerson(contact);
+  const own = event ? getEventTemplate(event, "Rejection") : null;
+  if (own) {
+    return whatsappService.sendTemplateMessage({
+      phone: contact.whatsappNumber,
+      templateName: own.name,
+      languageCode: own.language,
+      bodyParams: resolveWaVars(
+        event.waRejectionVars,
+        DEFAULT_REJECTION_VARS,
+        buildEventVarMap({ event, name: contact.fullName })
+      ),
+    });
+  }
+
   const templateName = String(
     process.env.CHATBOX_REJECTION_TEMPLATE_NAME || ""
   ).trim();
@@ -89,7 +111,22 @@ const buildPassCancelledText = (name, editionName) => {
 
 // Throws on failure - the caller decides that a failed message must not
 // undo the cancellation itself.
-const sendPassCancelledMessage = async (contact, editionName) => {
+// eventId = the pass event, read BEFORE the cancel (the cancel clears passEventId).
+const sendPassCancelledMessage = async (contact, editionName, eventId = null) => {
+  const event = await getEventForPerson(contact, eventId);
+  const own = event ? getEventTemplate(event, "PassCancel") : null;
+  if (own) {
+    const map = buildEventVarMap({ event, name: contact.fullName });
+    // the edition the caller already worked out wins over the event's own name
+    if (String(editionName || "").trim()) map.editionName = String(editionName).trim();
+    return whatsappService.sendTemplateMessage({
+      phone: contact.whatsappNumber,
+      templateName: own.name,
+      languageCode: own.language,
+      bodyParams: resolveWaVars(event.waPassCancelVars, DEFAULT_PASS_CANCEL_VARS, map),
+    });
+  }
+
   const templateName = String(
     process.env.CHATBOX_PASS_CANCEL_TEMPLATE_NAME || ""
   ).trim();

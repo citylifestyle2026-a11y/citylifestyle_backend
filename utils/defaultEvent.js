@@ -1,5 +1,5 @@
 const Event = require("../models/event.model");
-const { notRunEvent, onlyRunEvent } = require("./runEvent");
+const { notRunEvent } = require("./runEvent");
 
 // The "Active Event (Default)" of the dashboard: the running event that
 // starts first, otherwise the most recently ended one. Deleted / switched-off
@@ -22,16 +22,6 @@ const pickDefault = async (extra) => {
 
 const getDefaultEvent = () => pickDefault(notRunEvent());
 
-// Same rule but NO title restriction: the current active event whatever it is
-// called ("Let's Run" included). Used by the public /lets-run form and the Run
-// Report. When several events are active, the one that starts first.
-const getDefaultEventAnyTitle = () => pickDefault({});
-
-// The current "Let's Run" event ONLY (same pick rule). Used by the public
-// /lets-run form and the Run Report, so an ordinary event created later can
-// never take over the Let's Run registrations or its report.
-const getDefaultRunEvent = () => pickDefault(onlyRunEvent());
-
 // The event a new record belongs to: the event picked in the dashboard
 // dropdown (sent as `eventId`), otherwise the default event. Null if none.
 const resolveEventForNewRecord = async (eventId) => {
@@ -43,4 +33,4 @@ const resolveEventForNewRecord = async (eventId) => {
   return getDefaultEvent();
 };
 
-module.exports = { getDefaultEvent, getDefaultEventAnyTitle, getDefaultRunEvent, resolveEventForNewRecord };
+module.exports = { getDefaultEvent, resolveEventForNewRecord };

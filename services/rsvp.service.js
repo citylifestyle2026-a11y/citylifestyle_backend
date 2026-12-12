@@ -6,6 +6,8 @@ const Event = require("../models/event.model");
 const AppError = require("../utils/AppError");
 const whatsappService = require("./whatsapp.service");
 const buildReminderBodyParams = require("../utils/buildReminderBodyParams");
+const { resolveWaVars, DEFAULT_REMINDER_VARS } = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate } = require("../utils/eventWaVars");
 const {
   formatEventDate,
   formatEventTime,
@@ -72,7 +74,15 @@ const sendRemindersToContacts = async ({
   eventId,
   includeResponded = false,
 }) => {
-  const { templateName, languageCode } = getReminderConfig();
+  // .env template = the fallback for events that set no template of their own. It is only an
+  // error when an event needs it and it is missing (checked per guest below).
+  let envConfig = null;
+  let envConfigError = null;
+  try {
+    envConfig = getReminderConfig();
+  } catch (error) {
+    envConfigError = error;
+  }
 
   const contactIds = Array.isArray(ids)
     ? [...new Set(ids.map(String))].filter((id) =>
@@ -164,11 +174,23 @@ const sendRemindersToContacts = async ({
     const token = contact.rsvpToken || generateToken();
 
     try {
+      // The event's own reminder template (tab 2 of Create / Edit Event) wins; else .env.
+      const eventTemplate = getEventTemplate(event, "Reminder");
+      if (!eventTemplate && !envConfig) throw envConfigError;
+      const templateName = eventTemplate ? eventTemplate.name : envConfig.templateName;
+      const languageCode = eventTemplate ? eventTemplate.language : envConfig.languageCode;
+
       await whatsappService.sendTemplateMessage({
         phone: contact.whatsappNumber,
         templateName,
         languageCode,
-        bodyParams: buildReminderBodyParams({ contact, event }),
+        bodyParams: eventTemplate
+          ? resolveWaVars(
+              event.waReminderVars,
+              DEFAULT_REMINDER_VARS,
+              buildEventVarMap({ event, name: contact.fullName })
+            )
+          : buildReminderBodyParams({ contact, event }),
         buttonParams: [
           { index: 0, param: token }, // Yes
           { index: 1, param: token }, // No
@@ -240,12 +262,6 @@ const getRsvpByToken = async (token) => {
     .select("fullName rsvpStatus rsvpEventId rsvpRespondedAt approvalStatus")
     .lean();
 
-  if (!contact) {
-    // Not a Guest List reminder: it may be a Let's Run reminder (Run Report).
-    const runInfo = await require("./runRegistration.service").getRunRsvpByToken(cleanToken);
-    if (runInfo) return runInfo;
-  }
-
   if (!contact || !contact.rsvpEventId) {
     throw new AppError("This link is not valid.", 404);
   }
@@ -254,7 +270,7 @@ const getRsvpByToken = async (token) => {
     _id: contact.rsvpEventId,
     isDeleted: { $ne: true },
   })
-    .select("title edition startDateTime endDateTime venueName address mapLink")
+    .select("title edition startDateTime endDateTime venueName address mapLink eventImages")
     .lean();
 
   if (!event) {
@@ -276,6 +292,8 @@ const getRsvpByToken = async (token) => {
       isOver: new Date(event.endDateTime).getTime() < Date.now(),
       // Which logo the Yes / No page shows ("caratlane" | "" = Cafe Beats).
       brand: String(process.env.RSVP_BRAND || "").trim().toLowerCase(),
+      // Logo of THIS event for the Yes / No page (tab 2 of Create / Edit Event). "" = default.
+      logo: event.eventImages?.rsvpLogo?.url || "",
     },
   };
 };
@@ -295,11 +313,6 @@ const submitRsvp = async (token, response) => {
 
   if (info.event.isOver) {
     throw new AppError("This event has already taken place.", 410);
-  }
-
-  // Let's Run reminder (Run Report): the answer is saved on the run row.
-  if (info.event.teamName) {
-    return require("./runRegistration.service").saveRunRsvp(token, answer, info);
   }
 
   const contact = await Contact.findOneAndUpdate(

@@ -19,6 +19,8 @@ const AppError = require("../utils/AppError");
 const whatsappService = require("./whatsapp.service");
 const buildInvitationBodyParams = require("../utils/buildInvitationBodyParams");
 const generateQrCode = require("../utils/generateQrCode");
+const { resolveWaVars, DEFAULT_INVITATION_VARS } = require("../utils/waTemplateVars");
+const { buildEventVarMap, getEventTemplate } = require("../utils/eventWaVars");
 const Contact = require("../models/contact.model");
 const Member = require("../models/member.model");
 const { toReferenceList } = require("../utils/splitReferences");
@@ -43,15 +45,36 @@ const isQrInviteMode = () => getNotificationMode() === "qr_invite";
 // Throws on failure; callers decide whether that is best-effort
 // (booking creation) or must surface (manual resend).
 const sendInvitationMessage = async ({ booking, event }) => {
+  // The event's own template (Create / Edit Event -> tab 2) wins; blank = .env, exactly as before.
+  const eventTemplate = getEventTemplate(event, "Invitation");
   const templateName =
-    process.env.CHATBOX_INVITE_TEMPLATE_NAME || "parv_invitation_confirmed";
-  const languageCode = process.env.CHATBOX_INVITE_TEMPLATE_LANGUAGE || "en";
+    eventTemplate?.name ||
+    process.env.CHATBOX_INVITE_TEMPLATE_NAME ||
+    "parv_invitation_confirmed";
+  const languageCode =
+    eventTemplate?.language || process.env.CHATBOX_INVITE_TEMPLATE_LANGUAGE || "en";
+
+  // Event template: the variables in the order listed on the event. No event template:
+  // the original fixed 11 values, so nothing changes for events that set nothing.
+  const bodyParams = eventTemplate
+    ? resolveWaVars(
+        event.waInvitationVars,
+        DEFAULT_INVITATION_VARS,
+        buildEventVarMap({
+          event,
+          name: booking.name,
+          guests: booking.quantity,
+          invitationId: booking.invitationId,
+          bookingNumber: booking.bookingNumber,
+        })
+      )
+    : buildInvitationBodyParams({ booking, event });
 
   return whatsappService.sendTemplateMessage({
     phone: booking.mobileNumber,
     templateName,
     languageCode,
-    bodyParams: buildInvitationBodyParams({ booking, event }),
+    bodyParams,
   });
 };
 
@@ -125,9 +148,6 @@ const getPublicInvitation = async (invitationId) => {
   const booking = await Booking.findOne({ invitationId, isDeleted: false });
 
   if (!booking) {
-    // Not a booking: maybe a 5 KM / 10 KM Run person - same pass, same page.
-    const runPass = await require("./runRegistration.service").getRunInvitation(invitationId);
-    if (runPass) return runPass;
     throw new AppError("Invitation not found.", 404);
   }
 
@@ -185,6 +205,12 @@ const getPublicInvitation = async (invitationId) => {
     event: {
       title: event.title,
       image: event.image,
+      // Pass look of THIS event (Create / Edit Event -> tab 2). "" = the website default.
+      passBackground: {
+        desktop: event.eventImages?.passBgDesktop?.url || "",
+        mobile: event.eventImages?.passBgMobile?.url || "",
+      },
+      passLogo: event.eventImages?.passLogo?.url || "",
       date: buildInvitationBodyParams.formatEventDate(event.startDateTime),
       time: buildInvitationBodyParams.formatEventTime(event.startDateTime),
       venueName: event.venueName,

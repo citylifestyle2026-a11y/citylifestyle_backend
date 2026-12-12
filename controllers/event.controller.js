@@ -6,7 +6,7 @@ exports.createEvent = async (req, res, next) => {
   try {
     // Creator always comes from the authenticated admin (via `protect`),
     // never from the request body.
-    const event = await eventService.createEvent(req.body, req.file, req.user.id);
+    const event = await eventService.createEvent(req.body, req.files, req.user.id);
 
     return res.status(201).json({
       success: true,
@@ -54,7 +54,7 @@ exports.updateEvent = async (req, res, next) => {
     const event = await eventService.updateEvent(
       req.params.id,
       req.body,
-      req.file
+      req.files
     );
 
     return res.status(200).json({

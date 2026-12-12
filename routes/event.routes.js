@@ -6,6 +6,15 @@ const { protect } = require("../middlewares/auth.middleware");
 
 const eventController = require("../controllers/event.controller");
 
+// Event banner + the optional pass / Yes-No page pictures (tab 2 of Create / Edit Event).
+const eventUpload = upload.fields([
+  { name: "image", maxCount: 1 },
+  { name: "passBgDesktop", maxCount: 1 },
+  { name: "passBgMobile", maxCount: 1 },
+  { name: "passLogo", maxCount: 1 },
+  { name: "rsvpLogo", maxCount: 1 },
+]);
+
 const {
   createEventValidation,
   updateEventValidation,
@@ -17,7 +26,7 @@ const {
 router.post(
   "/create",
   protect,
-  upload.single("image"),
+  eventUpload,
   createEventValidation,
   validate,
   eventController.createEvent
@@ -41,7 +50,7 @@ router.get(
 router.put(
   "/:id/update",
   protect,
-  upload.single("image"),
+  eventUpload,
   updateEventValidation,
   validate,
   eventController.updateEvent
